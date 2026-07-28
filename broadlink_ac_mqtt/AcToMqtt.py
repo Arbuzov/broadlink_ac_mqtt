@@ -51,7 +51,12 @@ def parse_device(device):
 		raise ValueError("port must be a whole number, got %r" % (port,))
 
 	##int() so a quoted "80" from YAML still works.
-	host = (ip, int(port))
+	port = int(port)
+	##A port outside this range can never connect, so it belongs on the
+	##malformed path rather than being retried forever as merely unreachable.
+	if not 0 < port < 65536:
+		raise ValueError("port out of range: %r" % (port,))
+	host = (ip, port)
 
 	mac = bytearray.fromhex(device['mac'])
 	##fromhex is happy with any even-length string, so a truncated MAC like
@@ -448,22 +453,20 @@ class AcToMqtt:
 			logger.debug(traceback.format_exc())
 
 	def _handle_mqtt_message(self, client, userdata, msg):
-
-		try:
-			logger.debug('Mqtt Message Received! Userdata: %s, Message %s' % (userdata, msg.topic+" "+str(msg.payload)))
-			##Function is second last .. decode to str #43
-			function = str(msg.topic.split('/')[-2])
-			address = msg.topic.split('/')[-3]
-			##Make sure its proper STR .. python3  #43 .. very
-			address = address.encode('ascii','ignore').decode("utf-8")
-			#43 decode to force to str
-			value = str(msg.payload.decode("ascii"))
-			logger.debug('Mqtt decoded --> Function: %s, Address: %s, value: %s' %(function,address,value))			
-
-		except Exception as e:	
-			logger.critical(e)
-			return
-
+		##No try/except around the decode: a short topic or a non-ascii payload
+		##lands in the guard above, which names the topic and logs a traceback.
+		##The catch that used to be here reported the same failures as a bare
+		##logger.critical(e) with no topic and no traceback, and swallowing them
+		##first meant that richer handler could never see them.
+		logger.debug('Mqtt Message Received! Userdata: %s, Message %s' % (userdata, msg.topic+" "+str(msg.payload)))
+		##Function is second last .. decode to str #43
+		function = str(msg.topic.split('/')[-2])
+		address = msg.topic.split('/')[-3]
+		##Make sure its proper STR .. python3  #43 .. very
+		address = address.encode('ascii','ignore').decode("utf-8")
+		#43 decode to force to str
+		value = str(msg.payload.decode("ascii"))
+		logger.debug('Mqtt decoded --> Function: %s, Address: %s, value: %s' %(function,address,value))
 
 		##Devices that were skipped as unreachable, or commands arriving before
 		##start() published the device map, have no object to talk to. Without this

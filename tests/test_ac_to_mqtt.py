@@ -6,6 +6,7 @@ an upper-case MAC in the config never matching a command topic, and one
 unreachable air conditioner aborting startup for all the others.
 """
 
+import logging
 import sys
 import types
 
@@ -63,6 +64,25 @@ def test_callback_never_raises(monkeypatch):
 
     monkeypatch.setattr(ac, "_handle_mqtt_message", boom)
     ac._on_mqtt_message(None, None, make_msg("aircon/%s/temp/set" % MAC))
+
+
+@pytest.mark.parametrize("topic,payload", [
+    ("set", b"21"),                             # topic too short to split
+    ("aircon/set", b"21"),
+    ("aircon/%s/temp/set" % MAC, b"\xff\xfe"),   # payload is not ascii
+])
+def test_undecodable_message_is_logged_not_raised(caplog, topic, payload):
+    """These reach the outer guard now, which names the topic and logs a
+    traceback; the inner catch that used to swallow them first reported a bare
+    exception with neither."""
+    ac = make_ac({MAC: FakeDevice()})
+    with caplog.at_level(logging.DEBUG, logger=ac_to_mqtt.logger.name):
+        ac._on_mqtt_message(None, None, make_msg(topic, payload))
+
+    guarded = [r for r in caplog.records
+               if r.levelno >= logging.ERROR and "Error handling message" in r.getMessage()]
+    assert len(guarded) == 1
+    assert topic in guarded[0].getMessage()
 
 
 def test_unknown_device_is_ignored():
@@ -127,6 +147,9 @@ def test_device_key_always_matches_what_ac_db_reports(monkeypatch, configured):
     {"mac": MAC, "ip": "10.0.0.1", "port": True, "name": "n"},
     {"mac": MAC, "ip": "10.0.0.1", "port": float("inf"), "name": "n"},
     {"mac": MAC, "ip": "10.0.0.1", "port": "http", "name": "n"},
+    {"mac": MAC, "ip": "10.0.0.1", "port": 0, "name": "n"},
+    {"mac": MAC, "ip": "10.0.0.1", "port": -1, "name": "n"},
+    {"mac": MAC, "ip": "10.0.0.1", "port": 70000, "name": "n"},
     {"mac": "nothex", "ip": "10.0.0.1", "port": 80, "name": "n"},
     {"mac": "aabb", "ip": "10.0.0.1", "port": 80, "name": "n"},
     {"mac": "", "ip": "10.0.0.1", "port": 80, "name": "n"},
