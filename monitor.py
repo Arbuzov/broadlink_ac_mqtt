@@ -7,6 +7,9 @@ import tempfile
 import argparse
 import time
 import broadlink_ac_mqtt.AcToMqtt as AcToMqtt
+##Imported by name: the module above is aliased to the same name as the class it
+##contains, so AcToMqtt.parse_device reads like a method call and is not one.
+from broadlink_ac_mqtt.AcToMqtt import parse_device
 import broadlink_ac_mqtt.classes.broadlink.ac_db as ac_db_version
 
 import signal
@@ -99,25 +102,93 @@ def read_config(config_file_path):
 	return config
 				
 
-def stop_if_already_running():	
-	if(check_if_running()):		
+def stop_if_already_running():
+	if(check_if_running()):
 		sys.exit()
 
-def init_logging(level,log_file_path):
-		
+def recover_missing_devices(AC, config, devices):
+	"""Rebuild the configured devices absent from the map, in place.
+
+	Units that were unreachable when the map was built would otherwise stay
+	missing until someone restarts the daemon after an AC or router reboot.
+	Only the absent ones are rebuilt, so units already up keep their
+	authenticated session. Returns True when the map grew.
+	"""
+	missing = []
+	for entry in config['devices']:
+		try:
+			##The very check make_device_objects applies, so an entry it will
+			##always reject is never handed back to it.
+			key = parse_device(entry)[0]
+		except (KeyError, TypeError, ValueError, OverflowError):
+			##Malformed entries are permanent and were already reported once at
+			##startup; retrying them would just repeat that forever.
+			continue
+		if key not in devices:
+			missing.append(entry)
+
+	if not missing:
+		return False
+
+	##One attempt per pass: we are back in update_interval, and five blocking
+	##connects per dead unit would stall polling of the healthy ones.
+	recovered = AC.make_device_objects(missing, attempts = 1)
+	if not recovered:
+		return False
+
+	devices.update(recovered)
+	return True
+
+def parse_log_level(value, default=logging.INFO):
+	"""Accept names (DEBUG/INFO/...) or numeric levels; fall back to default."""
+	if value is None or value == "":
+		return default
+	if isinstance(value, int):
+		return value
+	text = str(value).strip()
+	if text.isdigit():
+		return int(text)
+	level = logging.getLevelName(text.upper())
+	if isinstance(level, int):
+		return level
+	return default
+
+def init_logging(level,log_file_path,console_level=None):
+
+		if console_level is None:
+			##Console never goes below INFO, so --debug can fill the log file
+			##without flooding the add-on console; a quieter file level is still
+			##respected. (The conditional this replaces computed the same thing.)
+			console_level = max(level, logging.INFO)
+
 		# Init logging
 		logging.basicConfig(
 			filename=log_file_path,
-			level=level,
+			##Root sits at the more verbose of the two -- numerically lower. Left
+			##at the file level, LOG_LEVEL=WARNING with LOG_LEVEL_CONSOLE=DEBUG
+			##would drop every DEBUG record here, before any handler saw it, and
+			##the console setting would silently do nothing.
+			level=min(level, console_level),
 			format="%(asctime)s,%(msecs)d %(levelname)-8s [%(filename)s:%(lineno)d] %(message)s",
-		 
+
 		)
-		
+
+		root = logging.getLogger('')
+		##basicConfig is a no-op when the root already has handlers -- a second
+		##call, or an embedding harness -- so set the threshold ourselves rather
+		##than trusting it to have been applied.
+		root.setLevel(min(level, console_level))
+		##Put the file's own level back on the handler basicConfig just made. Only
+		##file handlers: anything else on the root belongs to someone else.
+		for handler in root.handlers:
+			if isinstance(handler, logging.FileHandler):
+				handler.setLevel(level)
+
 		console = logging.StreamHandler()
-		console.setLevel(logging.INFO)
+		console.setLevel(console_level)
 		# set a format which is simpler for console use
 		formatter = logging.Formatter('%(message)s')
-		
+
 		# tell the handler to use this format
 		console.setFormatter(formatter)
 		logging.getLogger('').addHandler(console)
@@ -258,25 +329,33 @@ def start():
 	else:
 		if os.path.exists(data_dir+'/settings/config.yml'):
 			config_file_path = data_dir+'/settings/config.yml'
-		# elif  os.path.exists(data_dir+'\\settings\\config.yml'):
-		# 	config_file_path = data_dir+'\\settings\\config.yml'
 		else:
-			# config_file_path = data_dir+'/config.yml'
-			config_file_path = data_dir+'\\settings\config.yml'
+			config_file_path = data_dir+'/config.yml'
 		
 	
-	##LogFile
-	if args.logfile:			
-		log_file_path = args.logfile			 
-	else:			
+	##LogFile -- CLI > env LOG_FILE > default
+	if args.logfile:
+		log_file_path = args.logfile
+	elif os.environ.get("LOG_FILE"):
+		log_file_path = os.environ["LOG_FILE"]
+	else:
 		log_file_path = os.path.dirname(os.path.realpath(__file__))+'/log/out.log'
-		
-	log_level = logging.DEBUG if args.debug else logging.INFO
-	init_logging(log_level,log_file_path)
+
+	##Log level -- --debug wins, then LOG_LEVEL env, then INFO default
+	if args.debug:
+		log_level = logging.DEBUG
+	else:
+		log_level = parse_log_level(os.environ.get("LOG_LEVEL"), logging.INFO)
+
+	console_level = parse_log_level(os.environ.get("LOG_LEVEL_CONSOLE"), None)
+	init_logging(log_level,log_file_path,console_level)
 	
 	logger.debug("%s v%s is starting up" % (__file__, softwareversion))
-	logLevel = {0: 'NOTSET', 10: 'DEBUG', 20: 'INFO', 30: 'WARNING', 40: 'ERROR'}
-	logger.debug('Loglevel set to ' + logLevel[logging.getLogger().getEffectiveLevel()])
+	##getLevelName rather than a hand-written map: that map stopped at ERROR, so
+	##LOG_LEVEL=CRITICAL -- which the add-on offers in its own dropdown -- raised
+	##KeyError here, outside the try below, and killed the daemon before it ever
+	##reached the broker.
+	logger.debug('Loglevel set to ' + logging.getLevelName(logging.getLogger().getEffectiveLevel()))
 	
 	
 	##Apply the config, then if arguments, override the config values with args
@@ -357,14 +436,36 @@ def start():
 			AC.publish_mqtt_auto_discovery(devices)			
 	
 		##One loop
-		do_loop = True if config["daemon_mode"] else False			
-				
+		do_loop = True if config["daemon_mode"] else False
+
+		##start() only paces the loop while the map is empty; once one device is up
+		##it returns in well under a second, so the recovery pass needs its own
+		##clock or a dead unit gets hammered several times a second. Starting one
+		##interval out because the devices absent right now are exactly the ones
+		##make_device_objects just exhausted its attempts on.
+		recovery_interval = config["update_interval"] or 1
+		next_recovery = time.time() + recovery_interval
+
 		##Run main loop
 		while do_loop :
 			running = True
-			
+
+			##ponytail: recovery runs on this thread, so each still-offline unit
+			##blocks polling for ac_db's 10s socket timeout. Deliberate -- start()
+			##iterates this same dict, and filling it from a background thread
+			##would trade a bounded delay for "dictionary changed size during
+			##iteration". If the delay ever matters, give ac_db a shorter
+			##connect timeout for the recovery path rather than a thread.
+			if not config["self_discovery"] and time.time() >= next_recovery:
+				if recover_missing_devices(AC, config, devices) and config["mqtt_auto_discovery_topic"]:
+					AC.publish_mqtt_auto_discovery(devices)
+				##Timed from the END of the pass. Timed from the start, a pass that
+				##took longer than the interval would leave the next one already
+				##due, and recovery would run back-to-back forever.
+				next_recovery = time.time() + recovery_interval
+
 			AC.start(config,devices)
-			 
+
 			touch_pid_file()
 		
 		running = False
