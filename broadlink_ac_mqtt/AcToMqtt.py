@@ -148,8 +148,12 @@ class AcToMqtt:
 		return device_objects
 
 	def stop(self):
-		
+
 		try:
+			##Say goodbye ourselves - a clean disconnect never fires the will, so
+			##without this HA waits out the keepalive before marking us offline.
+			##(found in huncrys' fork)
+			self._publish(self.config["mqtt_topic_prefix"]+'LWT','offline',retain=True)
 			self._mqtt.disconnect()
 		except:
 			""
@@ -249,20 +253,22 @@ class AcToMqtt:
 		
 		for device in devices.values():
 			##topic = self.config["mqtt_auto_discovery_topic"]+"/climate/"+device.status["macaddress"]+"/config"
-			name = ""	
-			if not device.name :
-				name = device.status["macaddress"]
-			else:
-				name = device.name.encode('ascii','ignore')
-				
-			device_array = { 
-				"name": str(name.decode("utf-8"))
+			##The unnamed branch left name a str, which the old str(name.decode(...))
+			##below then blew up on -- an AC with no name aborted auto discovery for
+			##every device. Round-trip through ascii here instead, once, for both.
+			name = device.name or device.status["macaddress"]
+			name = name.encode('ascii','ignore').decode('utf-8')
+
+			device_array = {
+				"name": name
 				#,"power_command_topic" : self.config["mqtt_topic_prefix"]+  device.status["macaddress"]+"/power/set"
 				,"mode_command_topic" : self.config["mqtt_topic_prefix"]+  device.status["macaddress"]+"/mode_homeassistant/set"
 				,"temperature_command_topic" : self.config["mqtt_topic_prefix"]  + device.status["macaddress"]+"/temp/set"
 				,"fan_mode_command_topic" : self.config["mqtt_topic_prefix"] + device.status["macaddress"]+"/fanspeed_homeassistant/set"
 				,"swing_mode_command_topic": self.config["mqtt_topic_prefix"] + device.status["macaddress"] + "/fixation_v/set"
-				,"action_topic" : self.config["mqtt_topic_prefix"] +  device.status["macaddress"]+"/homeassistant/set"
+				##No action_topic: it pointed at a /set command topic and nothing ever
+				##publishes an hvac_action ("heating"/"cooling"/"idle") there. HA 2025+
+				##rejects the entity over it. (found in ybeapps' fork)
 				##Read values
 				,"current_temperature_topic" : self.config["mqtt_topic_prefix"]  + device.status["macaddress"]+"/ambient_temp/value"				
 				,"mode_state_topic" : self.config["mqtt_topic_prefix"]  + device.status["macaddress"]+"/mode_homeassistant/value"	
@@ -274,10 +280,11 @@ class AcToMqtt:
 				,"swing_modes": ["TOP", "MIDDLE1", "MIDDLE2", "MIDDLE3", "BOTTOM", "SWING",  "AUTO"]
 				,"max_temp":32.0
 				,"min_temp":16.0
-				,"precision": 0.5
+				,"temperature_unit":"C" ## @LordDethman - the unit ambient_temp is reported in
+				,"precision": 0.1 ##ambient_temp carries one decimal
 				,"temp_step": 0.5 ## @Anonym-tsk
 				,"unique_id": device.status["macaddress"]
-				,"device" : {"ids":device.status["macaddress"],"name":str(name.decode("utf-8")),"model":'Aircon',"mf":"Broadlink","sw":broadlink.version}				
+				,"device" : {"ids":device.status["macaddress"],"name":name,"model":'Aircon',"mf":"Broadlink","sw":broadlink.version}				
 				,"pl_avail":"online"
 				,"pl_not_avail":"offline"
 				,"availability_topic": self.config["mqtt_topic_prefix"]  +"LWT"
@@ -405,7 +412,9 @@ class AcToMqtt:
 		self._mqtt.on_connect = self._on_mqtt_connect
 		self._mqtt.on_message = self._on_mqtt_message
 		self._mqtt.on_log = self._on_mqtt_log
-		self._mqtt.on_subscribed = self._mqtt_on_subscribe
+		##on_subscribed is not a paho callback - the real name is on_subscribe, so the
+		##hook has never fired. (found in ybeapps' fork)
+		self._mqtt.on_subscribe = self._mqtt_on_subscribe
 		
 		##Connect
 		logger.debug("Coneccting to MQTT: %s with client ID = %s" % (self.config["mqtt_host"],self.config["mqtt_client_id"]))
@@ -439,7 +448,8 @@ class AcToMqtt:
 		if level == mqtt.MQTT_LOG_ERR:
 			logger.debug("Mqtt log: " + buf)
 		
-	def _mqtt_on_subscribe(self,client, userdata, mid, granted_qos):
+	##*args absorbs the trailing `properties` paho appends under MQTTv5.
+	def _mqtt_on_subscribe(self,client, userdata, mid, granted_qos, *args):
 		logger.debug("Mqtt Subscribed")
 		
 	def _on_mqtt_message(self, client, userdata, msg):
