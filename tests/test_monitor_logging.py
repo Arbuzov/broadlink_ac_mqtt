@@ -47,12 +47,67 @@ def test_every_offered_level_has_a_printable_name(level):
     }[level]
 
 
-def test_console_defaults_are_never_noisier_than_the_file():
-    """init_logging's single-argument case: console floors at INFO."""
-    assert monitor.parse_log_level("DEBUG") < logging.INFO
-    for level in (logging.DEBUG, logging.INFO, logging.WARNING):
-        console = max(level, logging.INFO) if level > logging.INFO else logging.INFO
-        assert console >= logging.INFO
+@pytest.fixture
+def init_logging(tmp_path):
+    """logging.basicConfig is a no-op once the root has handlers, and pytest
+    attaches its own capture handler after fixture setup -- so the root has to
+    be cleared at call time, not here, and pytest's handlers put back after.
+    """
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+
+    def run(level, console_level=None):
+        root.handlers = []
+        monitor.init_logging(level, str(tmp_path / "out.log"), console_level)
+
+    yield run
+
+    for handler in root.handlers:
+        handler.close()
+    root.handlers, root.level = saved_handlers, saved_level
+
+
+def levels_of(kind):
+    ##FileHandler subclasses StreamHandler, so exclude it when asking for the
+    ##console handler specifically.
+    return [h.level for h in logging.getLogger().handlers
+            if isinstance(h, kind) and (kind is logging.FileHandler
+                                        or not isinstance(h, logging.FileHandler))]
+
+
+def test_a_verbose_console_is_not_swallowed_by_a_quiet_file(init_logging):
+    """LOG_LEVEL=WARNING with LOG_LEVEL_CONSOLE=DEBUG must still print DEBUG.
+
+    The root logger filters before any handler runs, so leaving it at the file
+    level discarded the records the console had explicitly asked for.
+    """
+    init_logging(logging.WARNING, logging.DEBUG)
+
+    assert logging.getLogger().level == logging.DEBUG
+    assert levels_of(logging.FileHandler) == [logging.WARNING]
+    assert levels_of(logging.StreamHandler) == [logging.DEBUG]
+
+
+def test_a_verbose_file_still_keeps_the_console_quiet(init_logging):
+    init_logging(logging.DEBUG, logging.WARNING)
+
+    assert logging.getLogger().level == logging.DEBUG
+    assert levels_of(logging.FileHandler) == [logging.DEBUG]
+    assert levels_of(logging.StreamHandler) == [logging.WARNING]
+
+
+@pytest.mark.parametrize("level,expected_console", [
+    (logging.DEBUG, logging.INFO),
+    (logging.INFO, logging.INFO),
+    (logging.WARNING, logging.WARNING),
+    (logging.CRITICAL, logging.CRITICAL),
+])
+def test_default_console_floors_at_info(init_logging, level, expected_console):
+    """--debug fills the file without flooding the console; quieter is respected."""
+    init_logging(level)
+
+    assert levels_of(logging.FileHandler) == [level]
+    assert levels_of(logging.StreamHandler) == [expected_console]
 
 
 if __name__ == "__main__":

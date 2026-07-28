@@ -156,16 +156,27 @@ def parse_log_level(value, default=logging.INFO):
 def init_logging(level,log_file_path,console_level=None):
 
 		if console_level is None:
-			# Default: never noisier on console than DEBUG, never quieter than INFO
-			console_level = max(level, logging.INFO) if level > logging.INFO else logging.INFO
+			##Console never goes below INFO, so --debug can fill the log file
+			##without flooding the add-on console; a quieter file level is still
+			##respected. (The conditional this replaces computed the same thing.)
+			console_level = max(level, logging.INFO)
 
 		# Init logging
 		logging.basicConfig(
 			filename=log_file_path,
-			level=level,
+			##Root sits at the more verbose of the two -- numerically lower. Left
+			##at the file level, LOG_LEVEL=WARNING with LOG_LEVEL_CONSOLE=DEBUG
+			##would drop every DEBUG record here, before any handler saw it, and
+			##the console setting would silently do nothing.
+			level=min(level, console_level),
 			format="%(asctime)s,%(msecs)d %(levelname)-8s [%(filename)s:%(lineno)d] %(message)s",
 
 		)
+
+		##basicConfig just created the file handler at the root threshold above;
+		##put the file's own level back on it.
+		for handler in logging.getLogger('').handlers:
+			handler.setLevel(level)
 
 		console = logging.StreamHandler()
 		console.setLevel(console_level)
