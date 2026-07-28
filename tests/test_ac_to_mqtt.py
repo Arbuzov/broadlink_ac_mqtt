@@ -227,14 +227,20 @@ def test_start_never_leaves_the_map_none(monkeypatch):
     ac._on_mqtt_message(None, None, make_msg("aircon/%s/temp/set" % MAC))
 
 
-def test_start_paces_itself_when_no_devices(monkeypatch):
+@pytest.mark.parametrize("update_interval,expected", [
+    (10, 10),
+    (60, 60),
+    ##0 means "poll flat out", which with nothing to poll is just a pegged core.
+    (0, 1),
+])
+def test_start_paces_itself_when_no_devices(monkeypatch, update_interval, expected):
     """monitor.py loops on start() with no delay of its own -- do not busy-spin."""
     slept = []
     monkeypatch.setattr(ac_to_mqtt.time, "sleep", slept.append)
-    ac = make_ac()
+    ac = make_ac(update_interval=update_interval)
 
     assert ac.start(ac.config, {}) == 0
-    assert slept == [10]
+    assert slept == [expected]
 
 
 def test_auto_discovery_with_no_devices_does_not_exit():

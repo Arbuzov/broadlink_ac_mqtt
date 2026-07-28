@@ -433,10 +433,19 @@ def start():
 		while do_loop :
 			running = True
 
+			##ponytail: recovery runs on this thread, so each still-offline unit
+			##blocks polling for ac_db's 10s socket timeout. Deliberate -- start()
+			##iterates this same dict, and filling it from a background thread
+			##would trade a bounded delay for "dictionary changed size during
+			##iteration". If the delay ever matters, give ac_db a shorter
+			##connect timeout for the recovery path rather than a thread.
 			if not config["self_discovery"] and time.time() >= next_recovery:
-				next_recovery = time.time() + recovery_interval
 				if recover_missing_devices(AC, config, devices) and config["mqtt_auto_discovery_topic"]:
 					AC.publish_mqtt_auto_discovery(devices)
+				##Timed from the END of the pass. Timed from the start, a pass that
+				##took longer than the interval would leave the next one already
+				##due, and recovery would run back-to-back forever.
+				next_recovery = time.time() + recovery_interval
 
 			AC.start(config,devices)
 
