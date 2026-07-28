@@ -7,6 +7,7 @@ config without client_id blowing up at parse time.
 """
 
 import collections
+import logging
 
 import broadlink_ac_mqtt.AcToMqtt as ac_to_mqtt
 import broadlink_ac_mqtt.classes.broadlink.ac_db as ac_db
@@ -70,9 +71,10 @@ def test_discovery_payload_has_no_action_topic():
 class FakeClient:
     """Enough of a paho client to watch what stop() does, in order."""
 
-    def __init__(self, publish_raises=False):
+    def __init__(self, publish_raises=False, published=True):
         self.calls = []
         self.publish_raises = publish_raises
+        self.published = published
 
     def publish(self, topic, payload, qos=0, retain=False):
         self.calls.append(("publish", topic, payload, retain))
@@ -81,8 +83,13 @@ class FakeClient:
         client = self
 
         class Info:
+            ##Faithful to paho: on timeout wait_for_publish() just returns, and
+            ##only is_published() tells you whether anything actually went out.
             def wait_for_publish(self, timeout=None):
                 client.calls.append(("waited",))
+
+            def is_published(self):
+                return client.published
 
         return Info()
 
@@ -111,6 +118,16 @@ def test_stop_still_disconnects_when_the_goodbye_fails():
     ac = ac_to_mqtt.AcToMqtt({"mqtt_topic_prefix": "aircon/"})
     ac._mqtt = FakeClient(publish_raises=True)
     ac.stop()
+    assert ("disconnect",) in ac._mqtt.calls
+
+
+def test_stop_warns_when_the_goodbye_times_out_unpublished(caplog):
+    """wait_for_publish() returns quietly on timeout -- do not call that a win."""
+    ac = ac_to_mqtt.AcToMqtt({"mqtt_topic_prefix": "aircon/"})
+    ac._mqtt = FakeClient(published=False)
+    with caplog.at_level(logging.WARNING):
+        ac.stop()
+    assert "offline status" in caplog.text
     assert ("disconnect",) in ac._mqtt.calls
 
 

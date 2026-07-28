@@ -157,8 +157,14 @@ class AcToMqtt:
 		try:
 			info = self._mqtt.publish(self.config["mqtt_topic_prefix"]+'LWT','offline',qos=0,retain=True)
 			info.wait_for_publish(timeout=5)
-		except Exception:
-			""
+			##wait_for_publish() returns quietly when it times out, so ask outright.
+			##Nothing to retry against a broker that will not take it while we are
+			##on our way out, but HA left showing a stale "online" should at least
+			##say why in the log rather than be a silent shrug.
+			if not info.is_published():
+				logger.warning("Gave up waiting to publish offline status; HA may show us online until the keepalive expires")
+		except Exception as e:
+			logger.warning("Could not publish offline status: %s" % e)
 
 		try:
 			self._mqtt.disconnect()
