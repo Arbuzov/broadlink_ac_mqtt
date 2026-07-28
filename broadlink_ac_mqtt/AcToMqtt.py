@@ -273,8 +273,11 @@ class AcToMqtt:
 			##The unnamed branch left name a str, which the old str(name.decode(...))
 			##below then blew up on -- an AC with no name aborted auto discovery for
 			##every device. Round-trip through ascii here instead, once, for both.
-			name = device.name or device.status["macaddress"]
-			name = name.encode('ascii','ignore').decode('utf-8')
+			##Fall back after the strip, not before: a name that is entirely
+			##non-ascii ("Кондиционер") strips to nothing and would otherwise
+			##announce an unnamed entity to HA.
+			name = (device.name or "").encode('ascii','ignore').decode('utf-8')
+			name = name.strip() or device.status["macaddress"]
 
 			device_array = {
 				"name": name

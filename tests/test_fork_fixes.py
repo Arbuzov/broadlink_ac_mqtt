@@ -42,6 +42,33 @@ def test_ambient_temp_above_31_does_not_wrap():
     assert ac_db.ac_db.decode_ambient_temp(payload(0b01100000 | 3, 0)) == 35.0
 
 
+def run_get_ac_info(ambient_bytes, previous):
+    """Drive the real get_ac_info() with the radio stubbed out.
+
+    Only send_packet and decrypt touch hardware; everything the reading depends
+    on -- the error code, the length guard, the truthiness guard -- is the
+    shipping code.
+    """
+    device = object.__new__(ac_db.ac_db)
+    device.logger = logging.getLogger("test")
+    device.status = collections.defaultdict(int, ambient_temp=previous)
+    ##get_ac_info drops the first two bytes before indexing, so pad by two.
+    decrypted = bytearray(2) + payload(*ambient_bytes)
+    device.send_packet = lambda command, payload: bytearray(0x38)
+    device.decrypt = lambda data: decrypted
+    device.get_ac_info()
+    return device.status["ambient_temp"]
+
+
+def test_zero_ambient_reading_keeps_the_previous_one():
+    """Zeroed bytes mean the unit is not reporting, not that the room is 0C."""
+    assert run_get_ac_info((0, 0), previous=23.4) == 23.4
+
+
+def test_real_ambient_reading_replaces_the_previous_one():
+    assert run_get_ac_info((0b00100000 | 21, 4), previous=23.4) == 21.4
+
+
 def nice_status(fixation_v):
     ##make_nice_status reads ~20 status keys and self.status as well, so bypass
     ##__init__ and default the rest to 0 rather than spelling every key out.
@@ -60,12 +87,47 @@ def test_mapped_swing_mode_is_left_alone():
     assert nice_status(swing)["fixation_v"] == "SWING"
 
 
-def test_discovery_payload_has_no_action_topic():
+def discovery_entry(device=None):
     ac = ac_to_mqtt.AcToMqtt({"mqtt_topic_prefix": "aircon/"})
-    entry = ac.make_devices_array_from_devices({MAC: FakeDevice()})[MAC]
+    return ac.make_devices_array_from_devices({MAC: device or FakeDevice()})[MAC]
+
+
+def test_discovery_payload_has_no_action_topic():
     ##action_topic pointed at a /set topic nothing publishes an hvac_action to.
+    entry = discovery_entry()
     assert "action_topic" not in entry
     assert entry["temperature_unit"] == "C"
+
+
+def test_unnamed_device_falls_back_to_its_mac():
+    """This is the crash: the old code called .decode() on an already-str MAC."""
+    entry = discovery_entry()
+    assert entry["name"] == MAC
+    assert entry["device"]["name"] == MAC
+
+
+def test_named_device_keeps_its_name():
+    device = FakeDevice()
+    device.name = "Living Room AC"
+    entry = discovery_entry(device)
+    assert entry["name"] == "Living Room AC"
+    assert entry["device"]["name"] == "Living Room AC"
+
+
+def test_non_ascii_name_is_stripped_rather_than_fatal():
+    device = FakeDevice()
+    device.name = "Küche AC"
+    entry = discovery_entry(device)
+    ##ascii/ignore drops what it cannot encode; the point is it survives at all.
+    assert entry["name"] == "Kche AC"
+    assert entry["name"].isascii()
+
+
+def test_name_that_is_entirely_non_ascii_falls_back_to_the_mac():
+    """Stripping it to nothing would announce a nameless entity to HA."""
+    device = FakeDevice()
+    device.name = "Кондиционер"
+    assert discovery_entry(device)["name"] == MAC
 
 
 class FakeClient:
@@ -129,6 +191,13 @@ def test_stop_warns_when_the_goodbye_times_out_unpublished(caplog):
         ac.stop()
     assert "offline status" in caplog.text
     assert ("disconnect",) in ac._mqtt.calls
+
+
+def test_subscribe_callback_survives_the_mqttv5_signature():
+    """Why _mqtt_on_subscribe takes *args: v5 appends a properties argument."""
+    ac = ac_to_mqtt.AcToMqtt({"mqtt_topic_prefix": "aircon/"})
+    ac._mqtt_on_subscribe(None, None, 1, [0])
+    ac._mqtt_on_subscribe(None, None, 1, [0], object())
 
 
 def test_config_without_client_id_gets_a_generated_one(tmp_path):
