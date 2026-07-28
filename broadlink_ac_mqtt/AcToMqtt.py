@@ -39,11 +39,19 @@ def parse_device(device):
 	unreachable device, which must be.
 	"""
 	ip = device['ip']
-	if not ip:
-		raise ValueError("no ip")
-	##int() so a quoted "80" from YAML still works, and so a null or non-numeric
-	##port is rejected here rather than looking like an unreachable device.
-	host = (ip, int(device['port']))
+	if not isinstance(ip, str) or not ip.strip():
+		raise ValueError("ip must be a non-empty string, got %r" % (ip,))
+
+	port = device['port']
+	##bool is a subclass of int, so "port: true" would otherwise become port 1.
+	##Floats are refused outright rather than truncated, which also keeps
+	##"port: .inf" from reaching int() and raising OverflowError -- that is
+	##outside the exception contract above and would escape our callers.
+	if isinstance(port, bool) or not isinstance(port, (int, str)):
+		raise ValueError("port must be a whole number, got %r" % (port,))
+
+	##int() so a quoted "80" from YAML still works.
+	host = (ip, int(port))
 	mac = bytearray.fromhex(device['mac'])
 	return mac.hex(), host, mac, device['name']
 

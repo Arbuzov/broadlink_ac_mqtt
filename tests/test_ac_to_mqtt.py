@@ -120,6 +120,29 @@ def test_device_key_always_matches_what_ac_db_reports(monkeypatch, configured):
     assert list(objects) == [objects[MAC].status["macaddress"]]
 
 
+@pytest.mark.parametrize("bad", [
+    {"mac": MAC, "ip": None, "port": 80, "name": "n"},
+    {"mac": MAC, "ip": "", "port": 80, "name": "n"},
+    {"mac": MAC, "ip": {"nested": "shape"}, "port": 80, "name": "n"},
+    {"mac": MAC, "ip": "10.0.0.1", "port": True, "name": "n"},
+    {"mac": MAC, "ip": "10.0.0.1", "port": float("inf"), "name": "n"},
+    {"mac": MAC, "ip": "10.0.0.1", "port": "http", "name": "n"},
+    {"mac": "nothex", "ip": "10.0.0.1", "port": 80, "name": "n"},
+    {"ip": "10.0.0.1", "port": 80, "name": "n"},
+])
+def test_parse_device_rejects_within_its_contract(bad):
+    """Anything raised outside this tuple escapes both callers."""
+    with pytest.raises((KeyError, TypeError, ValueError)):
+        ac_to_mqtt.parse_device(bad)
+
+
+@pytest.mark.parametrize("port,expected", [(80, 80), ("80", 80)])
+def test_parse_device_accepts_a_quoted_port(port, expected):
+    key, host, mac, name = ac_to_mqtt.parse_device(
+        {"mac": MAC, "ip": "10.0.0.1", "port": port, "name": "n"})
+    assert (key, host, name) == (MAC, ("10.0.0.1", expected), "n")
+
+
 def test_recovery_pass_uses_a_single_attempt(monkeypatch):
     """monitor.py retries missing units every pass; five tries each would stall it."""
     attempts = []

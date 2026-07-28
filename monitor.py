@@ -7,6 +7,9 @@ import tempfile
 import argparse
 import time
 import broadlink_ac_mqtt.AcToMqtt as AcToMqtt
+##Imported by name: the module above is aliased to the same name as the class it
+##contains, so AcToMqtt.parse_device reads like a method call and is not one.
+from broadlink_ac_mqtt.AcToMqtt import parse_device
 import broadlink_ac_mqtt.classes.broadlink.ac_db as ac_db_version
 
 import signal
@@ -116,8 +119,8 @@ def recover_missing_devices(AC, config, devices):
 		try:
 			##The very check make_device_objects applies, so an entry it will
 			##always reject is never handed back to it.
-			key = AcToMqtt.parse_device(entry)[0]
-		except (KeyError, TypeError, ValueError):
+			key = parse_device(entry)[0]
+		except (KeyError, TypeError, ValueError, OverflowError):
 			##Malformed entries are permanent and were already reported once at
 			##startup; retrying them would just repeat that forever.
 			continue
