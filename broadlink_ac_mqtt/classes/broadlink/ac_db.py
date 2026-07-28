@@ -688,6 +688,21 @@ class ac_db(device):
 			return False
 
 			
+	@staticmethod
+	def decode_ambient_temp(response_payload):
+		"""Ambient temperature in whole degrees plus one decimal.
+
+		Byte 15 low 5 bits are the whole degrees and bit 6 adds 32, which is what
+		lets the unit report above 31C at all; byte 31 low 5 bits are the tenths.
+		Only the 5 bits were read before, so a hot room wrapped around and the
+		decimal @Anonym-tsk logged for years was never used. (+32 via dvb6666)
+		"""
+		return (
+			((response_payload[15] >> 6) & 0b00000001) * 32
+			+ (response_payload[15] & 0b00011111)
+			+ (response_payload[31] & 0b00011111) / 10.0
+		)
+
 	def get_ac_info(self):
 		GET_AC_INFO = bytearray.fromhex("0C00BB0006800000020021011B7E0000")
 		response = self.send_packet(0x6a, GET_AC_INFO)
@@ -719,11 +734,15 @@ class ac_db(device):
 				self.logger.debug ("AcInfo: Invalid, seems to short?")	
 				return 0
 
-			##Its only the last 5 bits?		  
-			ambient_temp = response_payload[15] & 0b00011111
-			
-			self.logger.debug("Ambient Temp Decimal: %s" % float(response_payload[31] & 0b00011111) ) ## @Anonym-tsk
+			ambient_temp = self.decode_ambient_temp(response_payload)
 
+			self.logger.debug("Ambient Temp Decimal: %s" % float(response_payload[31] & 0b00011111) ) ## @Anonym-tsk
+			self.logger.debug("Ambient Temp: %s" % ambient_temp)
+
+			##Kept truthy rather than "is not None": a unit that does not report
+			##ambient at all sends zeroed bytes, and holding the last good reading
+			##beats publishing a fake 0C. Costs us a genuine reading of exactly
+			##0.0C, which is the cheaper of the two errors.
 			if ambient_temp:
 				self.status['ambient_temp'] = ambient_temp
 		
@@ -807,7 +826,11 @@ class ac_db(device):
 		status_nice['temp'] = status['temp']
 		status_nice['ambient_temp'] = status['ambient_temp']
 		status_nice['power'] = self.get_key(self.STATIC.ONOFF.__dict__,status['power'])
-		status_nice['fixation_v'] = self.get_key(self.STATIC.FIXATION.VERTICAL.__dict__,status['fixation_v'])
+		##get_key hands back the raw int when the value is unmapped, and the AC does
+		##report 0 (the commented-out STOP). HA then logs "Invalid swing_modes mode:
+		##0" and drops the entity, so fall back to a mode it does know. (@ybeapps)
+		fixation_v = self.get_key(self.STATIC.FIXATION.VERTICAL.__dict__,status['fixation_v'])
+		status_nice['fixation_v'] = fixation_v if isinstance(fixation_v,str) else 'AUTO'
 		status_nice['mode'] = self.get_key(self.STATIC.MODE.__dict__,status['mode'])
 		status_nice['sleep'] = self.get_key(self.STATIC.ONOFF.__dict__,status['sleep'])
 		status_nice['display'] = self.get_key(self.STATIC.ONOFF.__dict__,status['display'])
