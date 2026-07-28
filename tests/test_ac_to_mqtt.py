@@ -128,6 +128,9 @@ def test_device_key_always_matches_what_ac_db_reports(monkeypatch, configured):
     {"mac": MAC, "ip": "10.0.0.1", "port": float("inf"), "name": "n"},
     {"mac": MAC, "ip": "10.0.0.1", "port": "http", "name": "n"},
     {"mac": "nothex", "ip": "10.0.0.1", "port": 80, "name": "n"},
+    {"mac": "aabb", "ip": "10.0.0.1", "port": 80, "name": "n"},
+    {"mac": "", "ip": "10.0.0.1", "port": 80, "name": "n"},
+    {"mac": MAC + "aabb", "ip": "10.0.0.1", "port": 80, "name": "n"},
     {"ip": "10.0.0.1", "port": 80, "name": "n"},
 ])
 def test_parse_device_rejects_within_its_contract(bad):

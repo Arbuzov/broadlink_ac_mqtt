@@ -334,8 +334,11 @@ def start():
 	init_logging(log_level,log_file_path,console_level)
 	
 	logger.debug("%s v%s is starting up" % (__file__, softwareversion))
-	logLevel = {0: 'NOTSET', 10: 'DEBUG', 20: 'INFO', 30: 'WARNING', 40: 'ERROR'}
-	logger.debug('Loglevel set to ' + logLevel[logging.getLogger().getEffectiveLevel()])
+	##getLevelName rather than a hand-written map: that map stopped at ERROR, so
+	##LOG_LEVEL=CRITICAL -- which the add-on offers in its own dropdown -- raised
+	##KeyError here, outside the try below, and killed the daemon before it ever
+	##reached the broker.
+	logger.debug('Loglevel set to ' + logging.getLevelName(logging.getLogger().getEffectiveLevel()))
 	
 	
 	##Apply the config, then if arguments, override the config values with args

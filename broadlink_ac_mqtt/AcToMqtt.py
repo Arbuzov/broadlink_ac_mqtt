@@ -52,7 +52,14 @@ def parse_device(device):
 
 	##int() so a quoted "80" from YAML still works.
 	host = (ip, int(port))
+
 	mac = bytearray.fromhex(device['mac'])
+	##fromhex is happy with any even-length string, so a truncated MAC like
+	##"aabb" parses. ac_db.send_packet then indexes all six bytes and raises
+	##IndexError, which reads like a transient failure and gets retried forever.
+	if len(mac) != 6:
+		raise ValueError("mac must be 6 bytes, got %s in %r" % (len(mac), device['mac']))
+
 	return mac.hex(), host, mac, device['name']
 
 

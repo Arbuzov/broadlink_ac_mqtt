@@ -34,6 +34,19 @@ def test_unusable_values_fall_back_rather_than_raise(value):
     assert monitor.parse_log_level(value, logging.ERROR) == logging.ERROR
 
 
+@pytest.mark.parametrize("level", [
+    logging.NOTSET, logging.DEBUG, logging.INFO,
+    logging.WARNING, logging.ERROR, logging.CRITICAL,
+])
+def test_every_offered_level_has_a_printable_name(level):
+    """The add-on's dropdown offers CRITICAL; a hand-written map stopped at
+    ERROR, so selecting it raised KeyError and killed the daemon at startup."""
+    assert logging.getLevelName(level) == {
+        0: "NOTSET", 10: "DEBUG", 20: "INFO",
+        30: "WARNING", 40: "ERROR", 50: "CRITICAL",
+    }[level]
+
+
 def test_console_defaults_are_never_noisier_than_the_file():
     """init_logging's single-argument case: console floors at INFO."""
     assert monitor.parse_log_level("DEBUG") < logging.INFO
