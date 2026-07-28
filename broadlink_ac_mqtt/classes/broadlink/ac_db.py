@@ -739,6 +739,10 @@ class ac_db(device):
 			self.logger.debug("Ambient Temp Decimal: %s" % float(response_payload[31] & 0b00011111) ) ## @Anonym-tsk
 			self.logger.debug("Ambient Temp: %s" % ambient_temp)
 
+			##Kept truthy rather than "is not None": a unit that does not report
+			##ambient at all sends zeroed bytes, and holding the last good reading
+			##beats publishing a fake 0C. Costs us a genuine reading of exactly
+			##0.0C, which is the cheaper of the two errors.
 			if ambient_temp:
 				self.status['ambient_temp'] = ambient_temp
 		

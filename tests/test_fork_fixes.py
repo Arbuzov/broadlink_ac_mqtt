@@ -67,6 +67,48 @@ def test_discovery_payload_has_no_action_topic():
     assert entry["temperature_unit"] == "C"
 
 
+class FakeClient:
+    """Enough of a paho client to watch what stop() does, in order."""
+
+    def __init__(self, publish_raises=False):
+        self.calls = []
+        self.publish_raises = publish_raises
+
+    def publish(self, topic, payload, qos=0, retain=False):
+        self.calls.append(("publish", topic, payload, retain))
+        if self.publish_raises:
+            raise ValueError("invalid topic")
+        client = self
+
+        class Info:
+            def wait_for_publish(self, timeout=None):
+                client.calls.append(("waited",))
+
+        return Info()
+
+    def disconnect(self):
+        self.calls.append(("disconnect",))
+
+
+def test_stop_says_goodbye_before_disconnecting():
+    ac = ac_to_mqtt.AcToMqtt({"mqtt_topic_prefix": "aircon/"})
+    ac._mqtt = FakeClient()
+    ac.stop()
+    ##Waited for the retained offline to actually go out, then disconnected.
+    assert ac._mqtt.calls == [
+        ("publish", "aircon/LWT", "offline", True),
+        ("waited",),
+        ("disconnect",),
+    ]
+
+
+def test_stop_still_disconnects_when_the_goodbye_fails():
+    ac = ac_to_mqtt.AcToMqtt({"mqtt_topic_prefix": "aircon/"})
+    ac._mqtt = FakeClient(publish_raises=True)
+    ac.stop()
+    assert ("disconnect",) in ac._mqtt.calls
+
+
 def test_config_without_client_id_gets_a_generated_one(tmp_path):
     config = tmp_path / "config.yml"
     config.write_text(

@@ -149,11 +149,18 @@ class AcToMqtt:
 
 	def stop(self):
 
+		##Say goodbye ourselves - a clean disconnect never fires the will, so
+		##without this HA waits out the keepalive before marking us offline.
+		##(found in huncrys' fork). Its own try, so a goodbye that fails still
+		##leaves the disconnect below to run, and publish() only queues the
+		##message: disconnecting straight after it can drop it on the floor.
 		try:
-			##Say goodbye ourselves - a clean disconnect never fires the will, so
-			##without this HA waits out the keepalive before marking us offline.
-			##(found in huncrys' fork)
-			self._publish(self.config["mqtt_topic_prefix"]+'LWT','offline',retain=True)
+			info = self._mqtt.publish(self.config["mqtt_topic_prefix"]+'LWT','offline',qos=0,retain=True)
+			info.wait_for_publish(timeout=5)
+		except Exception:
+			""
+
+		try:
 			self._mqtt.disconnect()
 		except:
 			""
