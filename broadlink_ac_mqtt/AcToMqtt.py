@@ -162,6 +162,10 @@ class AcToMqtt:
 
 		try:
 			self._mqtt.disconnect()
+			##connect_mqtt() called loop_start(); nothing ever stopped that thread.
+			##It is a daemon so the process still exits, but only the interpreter
+			##tearing down was ending it. Shut it down where we started it.
+			self._mqtt.loop_stop()
 		except:
 			""
 				

@@ -89,16 +89,21 @@ class FakeClient:
     def disconnect(self):
         self.calls.append(("disconnect",))
 
+    def loop_stop(self):
+        self.calls.append(("loop_stop",))
+
 
 def test_stop_says_goodbye_before_disconnecting():
     ac = ac_to_mqtt.AcToMqtt({"mqtt_topic_prefix": "aircon/"})
     ac._mqtt = FakeClient()
     ac.stop()
-    ##Waited for the retained offline to actually go out, then disconnected.
+    ##Waited for the retained offline to actually go out, then shut the client
+    ##down -- including the network thread connect_mqtt() started.
     assert ac._mqtt.calls == [
         ("publish", "aircon/LWT", "offline", True),
         ("waited",),
         ("disconnect",),
+        ("loop_stop",),
     ]
 
 
