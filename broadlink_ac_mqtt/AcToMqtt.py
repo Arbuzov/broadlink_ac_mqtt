@@ -270,14 +270,18 @@ class AcToMqtt:
 		
 		for device in devices.values():
 			##topic = self.config["mqtt_auto_discovery_topic"]+"/climate/"+device.status["macaddress"]+"/config"
-			##The unnamed branch left name a str, which the old str(name.decode(...))
-			##below then blew up on -- an AC with no name aborted auto discovery for
-			##every device. Round-trip through ascii here instead, once, for both.
-			##Fall back after the strip, not before: a name that is entirely
-			##non-ascii ("Кондиционер") strips to nothing and would otherwise
-			##announce an unnamed entity to HA.
-			name = (device.name or "").encode('ascii','ignore').decode('utf-8')
-			name = name.strip() or device.status["macaddress"]
+			##An AC with no name used to abort auto discovery for every device: the
+			##unnamed branch left name a str and the next line called .decode() on
+			##it. Both ways of being unnamed land here -- config leaves it None, and
+			##discover() assigns the raw MAC *bytearray* ("if not name: name = mac"),
+			##which has no .encode(). Anything that is not a usable str means
+			##unnamed, and status["macaddress"] is the readable hex of that same MAC.
+			##Strip before the fallback, not after: a name that is entirely
+			##non-ascii ("Кондиционер") reduces to nothing and would otherwise
+			##announce a nameless entity to HA.
+			name = device.name if isinstance(device.name,str) else ""
+			name = name.encode('ascii','ignore').decode('utf-8').strip()
+			name = name or device.status["macaddress"]
 
 			device_array = {
 				"name": name

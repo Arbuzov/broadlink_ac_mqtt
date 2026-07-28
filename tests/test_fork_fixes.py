@@ -130,6 +130,17 @@ def test_name_that_is_entirely_non_ascii_falls_back_to_the_mac():
     assert discovery_entry(device)["name"] == MAC
 
 
+def test_self_discovered_unnamed_device_does_not_crash():
+    """discover() sets name to the raw MAC bytearray when the unit reports none.
+
+    bytearray has no .encode(), so this was the same abort-the-whole-
+    announcement crash as the config path, reached the other way.
+    """
+    device = FakeDevice()
+    device.name = bytearray.fromhex(MAC)
+    assert discovery_entry(device)["name"] == MAC
+
+
 class FakeClient:
     """Enough of a paho client to watch what stop() does, in order."""
 
