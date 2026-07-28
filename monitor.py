@@ -173,10 +173,16 @@ def init_logging(level,log_file_path,console_level=None):
 
 		)
 
-		##basicConfig just created the file handler at the root threshold above;
-		##put the file's own level back on it.
-		for handler in logging.getLogger('').handlers:
-			handler.setLevel(level)
+		root = logging.getLogger('')
+		##basicConfig is a no-op when the root already has handlers -- a second
+		##call, or an embedding harness -- so set the threshold ourselves rather
+		##than trusting it to have been applied.
+		root.setLevel(min(level, console_level))
+		##Put the file's own level back on the handler basicConfig just made. Only
+		##file handlers: anything else on the root belongs to someone else.
+		for handler in root.handlers:
+			if isinstance(handler, logging.FileHandler):
+				handler.setLevel(level)
 
 		console = logging.StreamHandler()
 		console.setLevel(console_level)

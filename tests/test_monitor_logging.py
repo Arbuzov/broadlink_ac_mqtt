@@ -96,6 +96,27 @@ def test_a_verbose_file_still_keeps_the_console_quiet(init_logging):
     assert levels_of(logging.StreamHandler) == [logging.WARNING]
 
 
+def test_threshold_is_set_even_when_basic_config_no_ops(tmp_path):
+    """basicConfig does nothing once the root has handlers, so the levels must
+    be applied directly -- and a handler we did not create must be left alone."""
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    foreign = logging.NullHandler()
+    foreign.setLevel(logging.CRITICAL)
+    root.handlers = [foreign]
+    try:
+        monitor.init_logging(logging.WARNING, str(tmp_path / "out.log"), logging.DEBUG)
+
+        assert root.level == logging.DEBUG
+        assert foreign.level == logging.CRITICAL
+        assert levels_of(logging.StreamHandler) == [logging.DEBUG]
+    finally:
+        for handler in root.handlers:
+            if handler is not foreign:
+                handler.close()
+        root.handlers, root.level = saved_handlers, saved_level
+
+
 @pytest.mark.parametrize("level,expected_console", [
     (logging.DEBUG, logging.INFO),
     (logging.INFO, logging.INFO),
