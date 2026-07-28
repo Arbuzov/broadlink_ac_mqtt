@@ -1,14 +1,20 @@
-# ALERT:!!!   Archived
+# Broadlink Air Conditioners to mqtt
 
-There are simply to many new aircons that don't work with this code anymore, and enough other forks to keep older AC's going
-
-also, my AC's are working fine.. so no motiviation to keep this up to date
+> ### Maintenance status: alive, but barely tended
+>
+> This is a fork of [liaan/broadlink_ac_mqtt](https://github.com/liaan/broadlink_ac_mqtt), which its author archived — too many newer air conditioners stopped working with this code, and his own units were fine, so there was no motivation to keep it up to date.
+>
+> This fork is **not archived**. It gets fixes when something breaks the air conditioners *I actually run*, and it is kept installable on current Python. That is the whole commitment. Concretely:
+>
+> - **No support.** Issues asking "does it work with my AC?" will most likely go unanswered. If your model is not in the list below, assume no.
+> - **No roadmap**, no new features, no compatibility work for devices I cannot test against.
+> - **PRs are welcome and are the fastest path to getting something fixed.** Keep them small, say which AC you tested on, and CI must stay green.
+> - Anything merged here is used in production by exactly one household, so treat "it works" as a sample size of one.
+>
+> If you need something actively maintained, look at the other forks first.
 
 ------------------------------------------------------------------------------
 
-
-
-# Broadlink Air Conditioners to mqtt  
 ##  Telegram Group 
 https://t.me/+1Xw9Kwr2P7k2YjY0 
 
