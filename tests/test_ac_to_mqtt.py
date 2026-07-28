@@ -39,8 +39,18 @@ def make_ac(devices=None, **config):
     config.setdefault("update_interval", 10)
     config.setdefault("mqtt_topic_prefix", "aircon/")
     ac = ac_to_mqtt.AcToMqtt(config)
-    ac.device_objects = {} if devices is None else devices
+    ##Left untouched when devices is None, so the __init__ default is what the
+    ##test exercises -- that is the pre-start() state the paho thread sees.
+    if devices is not None:
+        ac.device_objects = devices
     return ac
+
+
+def test_command_before_start_is_ignored():
+    """connect_mqtt() starts the paho thread before start() assigns the map."""
+    ac = make_ac()
+    assert ac.device_objects == {}
+    ac._on_mqtt_message(None, None, make_msg("aircon/%s/temp/set" % MAC))
 
 
 def test_callback_never_raises(monkeypatch):
@@ -87,6 +97,40 @@ def test_make_device_objects_skips_unreachable_and_lower_cases_key(monkeypatch):
 
     assert list(objects) == ["112233445566"]
     assert attempts.count(("10.0.0.1", 80)) == ac.device_startup_attempts
+
+
+def test_recovery_pass_uses_a_single_attempt(monkeypatch):
+    """monitor.py retries missing units every pass; five tries each would stall it."""
+    attempts = []
+
+    def gendevice(devtype, host, mac, name=None, update_interval=0):
+        attempts.append(host)
+        raise ac_to_mqtt.broadlink.ConnectError("still down")
+
+    monkeypatch.setattr(ac_to_mqtt.broadlink, "gendevice", gendevice)
+    ac = make_ac()
+    entry = {"mac": MAC, "ip": "10.0.0.1", "port": 80, "name": "dead"}
+
+    assert ac.make_device_objects([entry], attempts=1) == {}
+    assert len(attempts) == 1
+
+
+def test_malformed_device_entry_is_never_dialled(monkeypatch):
+    """A bad MAC is permanent -- do not spend connection attempts on it."""
+    called = []
+    monkeypatch.setattr(
+        ac_to_mqtt.broadlink, "gendevice",
+        lambda *a, **kw: called.append(a) or FakeDevice(),
+    )
+    ac = make_ac()
+    objects = ac.make_device_objects([
+        {"mac": "nothex", "ip": "10.0.0.1", "port": 80, "name": "typo"},
+        {"ip": "10.0.0.2", "port": 80, "name": "no mac key"},
+        {"mac": "112233445566", "ip": "10.0.0.3", "port": 80, "name": "fine"},
+    ])
+
+    assert list(objects) == ["112233445566"]
+    assert len(called) == 1
 
 
 def test_start_paces_itself_when_no_devices(monkeypatch):

@@ -30,13 +30,13 @@ class AcToMqtt:
 	previous_status = {}
 	last_update = {}
 	device_startup_attempts = 5
-	##connect_mqtt() starts the paho network thread before start() assigns the
-	##real device map, so callbacks must always find an attribute here.
-	device_objects = {}
 
 	def __init__(self,config):
 		self.config = config
-		"" 
+		##connect_mqtt() starts the paho network thread before start() assigns the
+		##real device map, so callbacks must always find an attribute here.
+		self.device_objects = {}
+		""
 	def test(self,config):
 		
 		
@@ -69,30 +69,42 @@ class AcToMqtt:
 		
 
 	
-	def make_device_objects(self,device_list = None):
+	def make_device_objects(self,device_list = None,attempts = None):
 		device_objects = {}
-		
+
 		if  device_list == [] or device_list == None:
 			error_msg = " Cannot make device objects, empty list given"
-			logger.error(error_msg)			
+			logger.error(error_msg)
 			sys.exit()
-		
+
+		attempts = attempts or self.device_startup_attempts
+
 		for device in device_list:
-			for attempt in range(1, self.device_startup_attempts + 1):
+			##A malformed entry is permanent: report it once instead of burning
+			##<attempts> connection attempts on it every time we are called.
+			try:
+				host = (device['ip'], device['port'])
+				mac = bytearray.fromhex(device['mac'])
+				name = device['name']
+			except (KeyError, TypeError, ValueError) as e:
+				logger.error("Skipping malformed device entry %r: %s" % (device, e))
+				continue
+
+			for attempt in range(1, attempts + 1):
 				try:
 					##Key on the lower-cased MAC: ac_db reports macaddress lower-cased,
 					##so that is what Home Assistant publishes commands to, whatever
 					##case the config used.
-					device_objects[device['mac'].lower()] = broadlink.gendevice(devtype=0x4E2a, host=(device['ip'],device['port']),mac = bytearray.fromhex(device['mac']), name=device['name'],update_interval = self.config['update_interval'])
+					device_objects[device['mac'].lower()] = broadlink.gendevice(devtype=0x4E2a, host=host, mac=mac, name=name, update_interval=self.config['update_interval'])
 					break
 				##Deliberately broad: an unreachable unit must never abort startup of
-				##the others, and ac_db raises more than ConnectError here (a failed
-				##auth() makes __init__ "return False", which is a TypeError).
+				##the others, and ac_db signals failure in more ways than ConnectError
+				##(a failed auth() makes __init__ "return False", which is a TypeError).
 				except Exception as e:
-					logger.warning("Starting device %s at %s:%s failed on attempt %s/%s: %s" % (device['mac'], device['ip'], device['port'], attempt, self.device_startup_attempts, e))
+					logger.warning("Starting device %s at %s:%s failed on attempt %s/%s: %s" % (device['mac'], device['ip'], device['port'], attempt, attempts, e))
 					logger.debug(traceback.format_exc())
 			else:
-				logger.error("Skipping device %s at %s:%s after %s failed startup attempts" % (device['mac'], device['ip'], device['port'], self.device_startup_attempts))
+				logger.error("Skipping device %s at %s:%s after %s failed startup attempts" % (device['mac'], device['ip'], device['port'], attempts))
 
 		return device_objects
 

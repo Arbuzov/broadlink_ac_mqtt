@@ -386,13 +386,19 @@ def start():
 		while do_loop :
 			running = True
 
-			##Every configured device was unreachable when we built the map. AC.start()
-			##paces itself while it is empty, so retry here once per update_interval
-			##rather than needing a manual restart after an AC or router reboot.
-			if not devices and not config["self_discovery"]:
-				devices = AC.make_device_objects(config['devices'])
-				if devices and config["mqtt_auto_discovery_topic"]:
-					AC.publish_mqtt_auto_discovery(devices)
+			##Devices that were unreachable when the map was built are retried here,
+			##rather than staying missing until someone restarts the daemon after an
+			##AC or router reboot. Only the absent ones are rebuilt, so units that
+			##are already up keep their authenticated session, and a single attempt
+			##per pass keeps a permanently dead unit from stalling the poll loop.
+			if not config["self_discovery"]:
+				missing = [d for d in config['devices'] if str(d.get('mac','')).lower() not in devices]
+				if missing:
+					recovered = AC.make_device_objects(missing,attempts = 1)
+					if recovered:
+						devices.update(recovered)
+						if config["mqtt_auto_discovery_topic"]:
+							AC.publish_mqtt_auto_discovery(devices)
 
 			AC.start(config,devices)
 
