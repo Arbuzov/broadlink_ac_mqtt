@@ -12,6 +12,7 @@ import types
 import pytest
 
 import broadlink_ac_mqtt.AcToMqtt as ac_to_mqtt
+import monitor
 
 
 MAC = "aabbccddeeff"
@@ -99,6 +100,26 @@ def test_make_device_objects_skips_unreachable_and_lower_cases_key(monkeypatch):
     assert attempts.count(("10.0.0.1", 80)) == ac.device_startup_attempts
 
 
+@pytest.mark.parametrize("configured", [
+    "aabbccddeeff", "AABBCCDDEEFF", "AaBbCcDdEeFf", "aa bb cc dd ee ff",
+])
+def test_device_key_always_matches_what_ac_db_reports(monkeypatch, configured):
+    """The map key must equal status['macaddress'], or commands never match."""
+    monkeypatch.setattr(
+        ac_to_mqtt.broadlink, "gendevice",
+        lambda devtype, host, mac, name=None, update_interval=0: FakeDevice(
+            ''.join(format(x, '02x') for x in mac)),
+    )
+    ac = make_ac()
+    objects = ac.make_device_objects(
+        [{"mac": configured, "ip": "10.0.0.1", "port": 80, "name": "ac"}])
+
+    ##Both an independent literal and ac_db's own formula, so this cannot pass
+    ##just because the stub echoes back whatever key the code chose.
+    assert list(objects) == [MAC]
+    assert list(objects) == [objects[MAC].status["macaddress"]]
+
+
 def test_recovery_pass_uses_a_single_attempt(monkeypatch):
     """monitor.py retries missing units every pass; five tries each would stall it."""
     attempts = []
@@ -147,6 +168,69 @@ def test_auto_discovery_with_no_devices_does_not_exit():
     """Killing the daemon here would undo the startup retry."""
     ac = make_ac(mqtt_auto_discovery_topic="homeassistant")
     ac.publish_mqtt_auto_discovery({})
+
+
+class RecordingAc:
+    """Stands in for AcToMqtt so the monitor-side recovery pass can be driven."""
+
+    def __init__(self, comes_back=()):
+        self.comes_back = dict(comes_back)
+        self.asked = []
+
+    def make_device_objects(self, device_list, attempts=None):
+        self.asked.append(([d.get("mac") for d in device_list], attempts))
+        return {
+            bytearray.fromhex(d["mac"]).hex(): self.comes_back[d["mac"]]
+            for d in device_list if d["mac"] in self.comes_back
+        }
+
+
+def entry(mac, ip="10.0.0.1"):
+    return {"mac": mac, "ip": ip, "port": 80, "name": mac}
+
+
+def test_recovery_rebuilds_only_the_absent_device():
+    """A healthy unit must keep its authenticated session, not be re-created."""
+    healthy = FakeDevice()
+    ac = RecordingAc(comes_back={"112233445566": FakeDevice("112233445566")})
+    devices = {MAC: healthy}
+    config = {"devices": [entry(MAC), entry("112233445566")]}
+
+    assert monitor.recover_missing_devices(ac, config, devices) is True
+    assert ac.asked == [(["112233445566"], 1)]
+    assert devices[MAC] is healthy
+    assert sorted(devices) == ["112233445566", MAC]
+
+
+def test_recovery_is_a_noop_once_every_device_is_present():
+    ac = RecordingAc()
+    devices = {MAC: FakeDevice()}
+
+    assert monitor.recover_missing_devices(ac, config_for(MAC), devices) is False
+    assert ac.asked == []
+
+
+def test_recovery_never_retries_a_malformed_entry():
+    """Otherwise the 'malformed' error repeats every pass, forever."""
+    ac = RecordingAc()
+    devices = {}
+    config = {"devices": [entry("nothex"), {"ip": "10.0.0.2", "port": 80}]}
+
+    assert monitor.recover_missing_devices(ac, config, devices) is False
+    assert ac.asked == []
+
+
+def test_recovery_reports_no_growth_when_the_device_is_still_down():
+    ac = RecordingAc()
+    devices = {}
+
+    assert monitor.recover_missing_devices(ac, config_for(MAC), devices) is False
+    assert ac.asked == [([MAC], 1)]
+    assert devices == {}
+
+
+def config_for(*macs):
+    return {"devices": [entry(m) for m in macs]}
 
 
 if __name__ == "__main__":

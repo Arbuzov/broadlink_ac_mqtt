@@ -99,9 +99,41 @@ def read_config(config_file_path):
 	return config
 				
 
-def stop_if_already_running():	
-	if(check_if_running()):		
+def stop_if_already_running():
+	if(check_if_running()):
 		sys.exit()
+
+def recover_missing_devices(AC, config, devices):
+	"""Rebuild the configured devices absent from the map, in place.
+
+	Units that were unreachable when the map was built would otherwise stay
+	missing until someone restarts the daemon after an AC or router reboot.
+	Only the absent ones are rebuilt, so units already up keep their
+	authenticated session. Returns True when the map grew.
+	"""
+	missing = []
+	for entry in config['devices']:
+		try:
+			##The same normalisation make_device_objects keys on.
+			key = bytearray.fromhex(entry['mac']).hex()
+		except (KeyError, TypeError, ValueError):
+			##Malformed entries are permanent and were already reported once at
+			##startup; retrying them would just repeat that forever.
+			continue
+		if key not in devices:
+			missing.append(entry)
+
+	if not missing:
+		return False
+
+	##One attempt per pass: we are back in update_interval, and five blocking
+	##connects per dead unit would stall polling of the healthy ones.
+	recovered = AC.make_device_objects(missing, attempts = 1)
+	if not recovered:
+		return False
+
+	devices.update(recovered)
+	return True
 
 def parse_log_level(value, default=logging.INFO):
 	"""Accept names (DEBUG/INFO/...) or numeric levels; fall back to default."""
@@ -380,25 +412,21 @@ def start():
 			AC.publish_mqtt_auto_discovery(devices)			
 	
 		##One loop
-		do_loop = True if config["daemon_mode"] else False			
-				
+		do_loop = True if config["daemon_mode"] else False
+
+		##start() only paces the loop while the map is empty; once one device is up
+		##it returns in well under a second, so the recovery pass needs its own
+		##clock or a dead unit gets hammered several times a second.
+		next_recovery = 0
+
 		##Run main loop
 		while do_loop :
 			running = True
 
-			##Devices that were unreachable when the map was built are retried here,
-			##rather than staying missing until someone restarts the daemon after an
-			##AC or router reboot. Only the absent ones are rebuilt, so units that
-			##are already up keep their authenticated session, and a single attempt
-			##per pass keeps a permanently dead unit from stalling the poll loop.
-			if not config["self_discovery"]:
-				missing = [d for d in config['devices'] if str(d.get('mac','')).lower() not in devices]
-				if missing:
-					recovered = AC.make_device_objects(missing,attempts = 1)
-					if recovered:
-						devices.update(recovered)
-						if config["mqtt_auto_discovery_topic"]:
-							AC.publish_mqtt_auto_discovery(devices)
+			if not config["self_discovery"] and time.time() >= next_recovery:
+				next_recovery = time.time() + config["update_interval"]
+				if recover_missing_devices(AC, config, devices) and config["mqtt_auto_discovery_topic"]:
+					AC.publish_mqtt_auto_discovery(devices)
 
 			AC.start(config,devices)
 

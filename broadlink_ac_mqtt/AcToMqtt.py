@@ -77,25 +77,35 @@ class AcToMqtt:
 			logger.error(error_msg)
 			sys.exit()
 
-		attempts = attempts or self.device_startup_attempts
+		##"or" would turn an explicit attempts=0 back into the default.
+		if attempts is None:
+			attempts = self.device_startup_attempts
 
 		for device in device_list:
 			##A malformed entry is permanent: report it once instead of burning
 			##<attempts> connection attempts on it every time we are called.
 			try:
-				host = (device['ip'], device['port'])
+				ip = device['ip']
+				if not ip:
+					raise ValueError("no ip")
+				##int() so a quoted "80" from YAML still works, and so a null or a
+				##non-numeric port is reported here rather than looking like an
+				##unreachable device that we then retry forever.
+				host = (ip, int(device['port']))
 				mac = bytearray.fromhex(device['mac'])
 				name = device['name']
 			except (KeyError, TypeError, ValueError) as e:
 				logger.error("Skipping malformed device entry %r: %s" % (device, e))
 				continue
 
+			##Key off the parsed bytes, which is byte-for-byte what ac_db reports as
+			##status['macaddress'] and therefore what the Home Assistant command
+			##topics are built from -- whatever case or spacing the config used.
+			key = mac.hex()
+
 			for attempt in range(1, attempts + 1):
 				try:
-					##Key on the lower-cased MAC: ac_db reports macaddress lower-cased,
-					##so that is what Home Assistant publishes commands to, whatever
-					##case the config used.
-					device_objects[device['mac'].lower()] = broadlink.gendevice(devtype=0x4E2a, host=host, mac=mac, name=name, update_interval=self.config['update_interval'])
+					device_objects[key] = broadlink.gendevice(devtype=0x4E2a, host=host, mac=mac, name=name, update_interval=self.config['update_interval'])
 					break
 				##Deliberately broad: an unreachable unit must never abort startup of
 				##the others, and ac_db signals failure in more ways than ConnectError
