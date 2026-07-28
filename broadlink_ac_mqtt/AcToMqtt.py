@@ -29,7 +29,11 @@ device_objects = {}
 class AcToMqtt:
 	previous_status = {}
 	last_update = {}
-	
+	device_startup_attempts = 5
+	##connect_mqtt() starts the paho network thread before start() assigns the
+	##real device map, so callbacks must always find an attribute here.
+	device_objects = {}
+
 	def __init__(self,config):
 		self.config = config
 		"" 
@@ -73,9 +77,23 @@ class AcToMqtt:
 			logger.error(error_msg)			
 			sys.exit()
 		
-		for device in device_list:			
-			device_objects[device['mac']] = broadlink.gendevice(devtype=0x4E2a, host=(device['ip'],device['port']),mac = bytearray.fromhex(device['mac']), name=device['name'],update_interval = self.config['update_interval'])		
-			
+		for device in device_list:
+			for attempt in range(1, self.device_startup_attempts + 1):
+				try:
+					##Key on the lower-cased MAC: ac_db reports macaddress lower-cased,
+					##so that is what Home Assistant publishes commands to, whatever
+					##case the config used.
+					device_objects[device['mac'].lower()] = broadlink.gendevice(devtype=0x4E2a, host=(device['ip'],device['port']),mac = bytearray.fromhex(device['mac']), name=device['name'],update_interval = self.config['update_interval'])
+					break
+				##Deliberately broad: an unreachable unit must never abort startup of
+				##the others, and ac_db raises more than ConnectError here (a failed
+				##auth() makes __init__ "return False", which is a TypeError).
+				except Exception as e:
+					logger.warning("Starting device %s at %s:%s failed on attempt %s/%s: %s" % (device['mac'], device['ip'], device['port'], attempt, self.device_startup_attempts, e))
+					logger.debug(traceback.format_exc())
+			else:
+				logger.error("Skipping device %s at %s:%s after %s failed startup attempts" % (device['mac'], device['ip'], device['port'], self.device_startup_attempts))
+
 		return device_objects
 
 	def stop(self):
@@ -91,10 +109,12 @@ class AcToMqtt:
 		self.config = config
 		
 		##If there no devices so throw error
-		if 	devices == [] or devices == None:
-			print ("No devices defined")
-			logger.error("No Devices defined, either enable discovery or add them to config")
-			return
+		if not devices:
+			logger.error("No devices to poll, either enable discovery or add them to config")
+			##Caller loops on us without a delay of its own, so pace ourselves here
+			##instead of spinning a core while every device is unreachable.
+			time.sleep(self.config["update_interval"])
+			return 0
 		else:
 			logger.debug ("Following devices configured %s" % repr(devices))
 		
@@ -212,16 +232,18 @@ class AcToMqtt:
 		return devices_array
 
 	def publish_mqtt_auto_discovery(self,devices):
-		if 	devices == [] or devices == None:
-			print ("No devices defined")
-			logger.error("No Devices defined, either enable discovery or add them to config")
-			sys.exit()
-		
+		##Nothing to announce is not fatal: every device may simply be unreachable
+		##right now, and the poll loop retries. Killing the daemon here would undo
+		##the startup retry in make_device_objects().
+		if not devices:
+			logger.error("No devices to announce, either enable discovery or add them to config")
+			return
+
 		##Make an array
 		devices_array = self.make_devices_array_from_devices(devices)
-		if devices_array == {}:
-			print ("something went wrong, no devices found")
-			sys.exit()
+		if not devices_array:
+			logger.error("Auto discovery skipped, no devices could be described")
+			return
 
 		##If retain is set for MQTT, then retain it		
 		if(self.config["mqtt_auto_discovery_topic_retain"]):
@@ -364,7 +386,17 @@ class AcToMqtt:
 	def _mqtt_on_subscribe(self,client, userdata, mid, granted_qos):
 		logger.debug("Mqtt Subscribed")
 		
-	def _on_mqtt_message(self, client, userdata, msg):		
+	def _on_mqtt_message(self, client, userdata, msg):
+		##paho tears down its network thread when a callback raises, which kills
+		##every subscription and publish for the rest of the process life. Nothing
+		##may escape from here.
+		try:
+			self._handle_mqtt_message(client, userdata, msg)
+		except Exception as e:
+			logger.error("Error handling message on %s: %s" % (msg.topic, e))
+			logger.debug(traceback.format_exc())
+
+	def _handle_mqtt_message(self, client, userdata, msg):
 
 		try:
 			logger.debug('Mqtt Message Received! Userdata: %s, Message %s' % (userdata, msg.topic+" "+str(msg.payload)))
@@ -378,10 +410,18 @@ class AcToMqtt:
 			logger.debug('Mqtt decoded --> Function: %s, Address: %s, value: %s' %(function,address,value))			
 
 		except Exception as e:	
-			logger.critical(e)			
+			logger.critical(e)
 			return
-			
-		
+
+
+		##Devices that were skipped as unreachable, or commands arriving before
+		##start() published the device map, have no object to talk to. Without this
+		##every bare self.device_objects[address] below would raise.
+		address = address.lower()
+		if address not in self.device_objects:
+			logger.warning("Ignoring '%s' command for unknown device %s" % (function, address))
+			return
+
 		##Process received		##Probably need to exit here as well if command not send, but should exit on status update above .. grr, hate stupid python
 		if function ==  "temp":	
 			try:

@@ -1,0 +1,109 @@
+"""Regression tests for the failure paths that used to take the daemon down.
+
+No network, no broker: every device is a stub. These cover exactly the three
+bugs seen in production -- a raising paho callback killing the network thread,
+an upper-case MAC in the config never matching a command topic, and one
+unreachable air conditioner aborting startup for all the others.
+"""
+
+import sys
+import types
+
+import pytest
+
+import broadlink_ac_mqtt.AcToMqtt as ac_to_mqtt
+
+
+MAC = "aabbccddeeff"
+
+
+class FakeDevice:
+    def __init__(self, mac=MAC):
+        self.status = {"macaddress": mac}
+        self.calls = []
+
+    def set_temperature(self, value):
+        self.calls.append(("set_temperature", value))
+        return None
+
+    def switch_on(self):
+        self.calls.append(("switch_on",))
+        return None
+
+
+def make_msg(topic, payload=b"21"):
+    return types.SimpleNamespace(topic=topic, payload=payload)
+
+
+def make_ac(devices=None, **config):
+    config.setdefault("update_interval", 10)
+    config.setdefault("mqtt_topic_prefix", "aircon/")
+    ac = ac_to_mqtt.AcToMqtt(config)
+    ac.device_objects = {} if devices is None else devices
+    return ac
+
+
+def test_callback_never_raises(monkeypatch):
+    """paho drops its network thread if on_message raises -- it must not."""
+    ac = make_ac({MAC: FakeDevice()})
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("dispatch exploded")
+
+    monkeypatch.setattr(ac, "_handle_mqtt_message", boom)
+    ac._on_mqtt_message(None, None, make_msg("aircon/%s/temp/set" % MAC))
+
+
+def test_unknown_device_is_ignored():
+    """A command for a skipped/not-yet-started device must not raise."""
+    ac = make_ac({})
+    ac._on_mqtt_message(None, None, make_msg("aircon/deadbeefcafe/power/set", b"on"))
+
+
+def test_upper_case_mac_in_topic_matches_lower_case_device():
+    """ac_db reports macaddress lower-cased, so lookups must be too."""
+    device = FakeDevice()
+    ac = make_ac({MAC: device})
+    ac._on_mqtt_message(None, None, make_msg("aircon/%s/temp/set" % MAC.upper(), b"22"))
+    assert device.calls == [("set_temperature", 22.0)]
+
+
+def test_make_device_objects_skips_unreachable_and_lower_cases_key(monkeypatch):
+    """One dead unit must not stop the others being created."""
+    attempts = []
+
+    def gendevice(devtype, host, mac, name=None, update_interval=0):
+        attempts.append(host)
+        if host[0] == "10.0.0.1":
+            raise ac_to_mqtt.broadlink.ConnectError("unreachable")
+        return FakeDevice()
+
+    monkeypatch.setattr(ac_to_mqtt.broadlink, "gendevice", gendevice)
+    ac = make_ac()
+    objects = ac.make_device_objects([
+        {"mac": "AABBCCDDEEFF", "ip": "10.0.0.1", "port": 80, "name": "dead"},
+        {"mac": "112233445566", "ip": "10.0.0.2", "port": 80, "name": "alive"},
+    ])
+
+    assert list(objects) == ["112233445566"]
+    assert attempts.count(("10.0.0.1", 80)) == ac.device_startup_attempts
+
+
+def test_start_paces_itself_when_no_devices(monkeypatch):
+    """monitor.py loops on start() with no delay of its own -- do not busy-spin."""
+    slept = []
+    monkeypatch.setattr(ac_to_mqtt.time, "sleep", slept.append)
+    ac = make_ac()
+
+    assert ac.start(ac.config, {}) == 0
+    assert slept == [10]
+
+
+def test_auto_discovery_with_no_devices_does_not_exit():
+    """Killing the daemon here would undo the startup retry."""
+    ac = make_ac(mqtt_auto_discovery_topic="homeassistant")
+    ac.publish_mqtt_auto_discovery({})
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q"]))

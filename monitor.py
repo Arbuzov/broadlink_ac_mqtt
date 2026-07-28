@@ -385,9 +385,17 @@ def start():
 		##Run main loop
 		while do_loop :
 			running = True
-			
+
+			##Every configured device was unreachable when we built the map. AC.start()
+			##paces itself while it is empty, so retry here once per update_interval
+			##rather than needing a manual restart after an AC or router reboot.
+			if not devices and not config["self_discovery"]:
+				devices = AC.make_device_objects(config['devices'])
+				if devices and config["mqtt_auto_discovery_topic"]:
+					AC.publish_mqtt_auto_discovery(devices)
+
 			AC.start(config,devices)
-			 
+
 			touch_pid_file()
 		
 		running = False
