@@ -114,8 +114,9 @@ def recover_missing_devices(AC, config, devices):
 	missing = []
 	for entry in config['devices']:
 		try:
-			##The same normalisation make_device_objects keys on.
-			key = bytearray.fromhex(entry['mac']).hex()
+			##The very check make_device_objects applies, so an entry it will
+			##always reject is never handed back to it.
+			key = AcToMqtt.parse_device(entry)[0]
 		except (KeyError, TypeError, ValueError):
 			##Malformed entries are permanent and were already reported once at
 			##startup; retrying them would just repeat that forever.
@@ -416,15 +417,18 @@ def start():
 
 		##start() only paces the loop while the map is empty; once one device is up
 		##it returns in well under a second, so the recovery pass needs its own
-		##clock or a dead unit gets hammered several times a second.
-		next_recovery = 0
+		##clock or a dead unit gets hammered several times a second. Starting one
+		##interval out because the devices absent right now are exactly the ones
+		##make_device_objects just exhausted its attempts on.
+		recovery_interval = config["update_interval"] or 1
+		next_recovery = time.time() + recovery_interval
 
 		##Run main loop
 		while do_loop :
 			running = True
 
 			if not config["self_discovery"] and time.time() >= next_recovery:
-				next_recovery = time.time() + config["update_interval"]
+				next_recovery = time.time() + recovery_interval
 				if recover_missing_devices(AC, config, devices) and config["mqtt_auto_discovery_topic"]:
 					AC.publish_mqtt_auto_discovery(devices)
 

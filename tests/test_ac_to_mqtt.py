@@ -154,6 +154,30 @@ def test_malformed_device_entry_is_never_dialled(monkeypatch):
     assert len(called) == 1
 
 
+def test_start_keeps_the_callers_dict_so_recovery_is_visible(monkeypatch):
+    """recover_missing_devices() fills the map in place; identity must survive."""
+    monkeypatch.setattr(ac_to_mqtt.time, "sleep", lambda _: None)
+    ac = make_ac()
+    devices = {}
+
+    ac.start(ac.config, devices)
+    devices["112233445566"] = FakeDevice("112233445566")
+
+    assert ac.device_objects is devices
+    ac._on_mqtt_message(None, None, make_msg("aircon/112233445566/temp/set", b"20"))
+    assert devices["112233445566"].calls == [("set_temperature", 20.0)]
+
+
+def test_start_never_leaves_the_map_none(monkeypatch):
+    """self.device_objects is membership-tested by the paho thread."""
+    monkeypatch.setattr(ac_to_mqtt.time, "sleep", lambda _: None)
+    ac = make_ac()
+
+    ac.start(ac.config)
+    assert ac.device_objects == {}
+    ac._on_mqtt_message(None, None, make_msg("aircon/%s/temp/set" % MAC))
+
+
 def test_start_paces_itself_when_no_devices(monkeypatch):
     """monitor.py loops on start() with no delay of its own -- do not busy-spin."""
     slept = []
@@ -214,7 +238,12 @@ def test_recovery_never_retries_a_malformed_entry():
     """Otherwise the 'malformed' error repeats every pass, forever."""
     ac = RecordingAc()
     devices = {}
-    config = {"devices": [entry("nothex"), {"ip": "10.0.0.2", "port": 80}]}
+    config = {"devices": [
+        entry("nothex"),                              # unparseable MAC
+        {"ip": "10.0.0.2", "port": 80},               # no MAC at all
+        entry(MAC, ip=None),                          # valid MAC, unusable ip
+        {"mac": "112233445566", "ip": "10.0.0.3", "port": "http", "name": "x"},
+    ]}
 
     assert monitor.recover_missing_devices(ac, config, devices) is False
     assert ac.asked == []

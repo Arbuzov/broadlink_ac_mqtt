@@ -26,6 +26,28 @@ device_objects = {}
 
 
 
+def parse_device(device):
+	"""Return (key, host, mac, name) for a configured device, or raise.
+
+	The key is the parsed MAC as bare lower-case hex, which is byte-for-byte
+	what ac_db reports as status['macaddress'] and therefore what the Home
+	Assistant command topics are built from -- whatever case or spacing the
+	config used.
+
+	Raises KeyError/TypeError/ValueError for anything permanently wrong, so
+	callers can tell a bad config entry, which must never be retried, from an
+	unreachable device, which must be.
+	"""
+	ip = device['ip']
+	if not ip:
+		raise ValueError("no ip")
+	##int() so a quoted "80" from YAML still works, and so a null or non-numeric
+	##port is rejected here rather than looking like an unreachable device.
+	host = (ip, int(device['port']))
+	mac = bytearray.fromhex(device['mac'])
+	return mac.hex(), host, mac, device['name']
+
+
 class AcToMqtt:
 	previous_status = {}
 	last_update = {}
@@ -85,23 +107,10 @@ class AcToMqtt:
 			##A malformed entry is permanent: report it once instead of burning
 			##<attempts> connection attempts on it every time we are called.
 			try:
-				ip = device['ip']
-				if not ip:
-					raise ValueError("no ip")
-				##int() so a quoted "80" from YAML still works, and so a null or a
-				##non-numeric port is reported here rather than looking like an
-				##unreachable device that we then retry forever.
-				host = (ip, int(device['port']))
-				mac = bytearray.fromhex(device['mac'])
-				name = device['name']
+				key, host, mac, name = parse_device(device)
 			except (KeyError, TypeError, ValueError) as e:
 				logger.error("Skipping malformed device entry %r: %s" % (device, e))
 				continue
-
-			##Key off the parsed bytes, which is byte-for-byte what ac_db reports as
-			##status['macaddress'] and therefore what the Home Assistant command
-			##topics are built from -- whatever case or spacing the config used.
-			key = mac.hex()
 
 			for attempt in range(1, attempts + 1):
 				try:
@@ -127,15 +136,20 @@ class AcToMqtt:
 				
 	def start (self,config, devices = None):
 		
-		self.device_objects = devices		
+		##Not "devices or {}": when the caller handed us its own empty dict we must
+		##keep that very object, because recover_missing_devices() fills it in place
+		##and the paho thread reads it through this attribute.
+		self.device_objects = devices if devices is not None else {}
 		self.config = config
 		
 		##If there no devices so throw error
 		if not devices:
 			logger.error("No devices to poll, either enable discovery or add them to config")
 			##Caller loops on us without a delay of its own, so pace ourselves here
-			##instead of spinning a core while every device is unreachable.
-			time.sleep(self.config["update_interval"])
+			##instead of spinning a core while every device is unreachable. "or 1"
+			##because update_interval 0 means "poll flat out", which is meaningless
+			##with nothing to poll and would peg a core on a Pi.
+			time.sleep(self.config["update_interval"] or 1)
 			return 0
 		else:
 			logger.debug ("Following devices configured %s" % repr(devices))
