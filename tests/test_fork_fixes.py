@@ -69,22 +69,49 @@ def test_real_ambient_reading_replaces_the_previous_one():
     assert run_get_ac_info((0b00100000 | 21, 4), previous=23.4) == 21.4
 
 
-def nice_status(fixation_v):
+def nice_status(**status):
     ##make_nice_status reads ~20 status keys and self.status as well, so bypass
     ##__init__ and default the rest to 0 rather than spelling every key out.
     device = object.__new__(ac_db.ac_db)
-    device.status = collections.defaultdict(int, fixation_v=fixation_v)
+    device.logger = logging.getLogger("test")
+    device.status = collections.defaultdict(int, **status)
     return device.make_nice_status(device.status)
 
 
 def test_unmapped_swing_mode_falls_back_to_auto():
     """The AC reports 0 (the commented-out STOP); HA rejects a bare integer."""
-    assert nice_status(0)["fixation_v"] == "AUTO"
+    assert nice_status(fixation_v=0)["fixation_v"] == "AUTO"
 
 
 def test_mapped_swing_mode_is_left_alone():
     swing = ac_db.ac_db.STATIC.FIXATION.VERTICAL.SWING
-    assert nice_status(swing)["fixation_v"] == "SWING"
+    assert nice_status(fixation_v=swing)["fixation_v"] == "SWING"
+
+
+def test_unmapped_fan_speed_falls_back_to_auto():
+    """A speed the table does not name used to reach .title() as an int."""
+    unmapped = 0b00000100  ##not one of LOW/MEDIUM/HIGH/AUTO/NONE
+    assert nice_status(fanspeed=unmapped)["fanspeed"] == "AUTO"
+    assert nice_status(fanspeed=unmapped)["fanspeed_homeassistant"] == "Auto"
+
+
+def test_fan_speed_none_is_not_announced_to_home_assistant():
+    """NONE is mapped, but "None" is not one of the fan_modes HA was given."""
+    none = ac_db.ac_db.STATIC.FAN.NONE
+    assert nice_status(fanspeed=none)["fanspeed_homeassistant"] == "Auto"
+
+
+def test_mapped_fan_speed_is_left_alone():
+    low = ac_db.ac_db.STATIC.FAN.LOW
+    assert nice_status(fanspeed=low)["fanspeed"] == "LOW"
+    assert nice_status(fanspeed=low)["fanspeed_homeassistant"] == "Low"
+
+
+def test_mute_still_wins_over_the_fallback():
+    """Mute zeroes the speed; the fallback must not swallow the Mute label."""
+    status = nice_status(fanspeed=ac_db.ac_db.STATIC.FAN.NONE,
+                         mute=ac_db.ac_db.STATIC.ONOFF.ON)
+    assert status["fanspeed_homeassistant"] == "Mute"
 
 
 def discovery_entry(device=None):
