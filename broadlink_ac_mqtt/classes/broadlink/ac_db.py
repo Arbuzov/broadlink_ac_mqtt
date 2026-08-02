@@ -876,8 +876,16 @@ class ac_db(device):
 			status_nice['mode_homeassistant'] = "Error"
 		 
 		##Make fanspeed logic
-		status_nice['fanspeed']  = self.get_key(self.STATIC.FAN.__dict__,status['fanspeed'])
-		status_nice['fanspeed_homeassistant']  = self.get_key(self.STATIC.FAN.__dict__,status['fanspeed']).title()
+		##Same story as fixation_v above: get_key hands back the raw int for a
+		##speed the table does not name, and .title() on an int ends the poll with
+		##an AttributeError. NONE is named but was never announced to HA either.
+		##Both become a speed the entity actually lists. (@isw866)
+		fanspeed = self.get_key(self.STATIC.FAN.__dict__,status['fanspeed'])
+		if not isinstance(fanspeed,str) or fanspeed == 'NONE':
+			self.logger.debug("Fan speed %s is not one HA was told about, reporting AUTO" % str(fanspeed))
+			fanspeed = 'AUTO'
+		status_nice['fanspeed']  = fanspeed
+		status_nice['fanspeed_homeassistant']  = fanspeed.title()
 
 		if status_nice['mute'] == "ON":
 			status_nice['fanspeed_homeassistant']  = "Mute"
